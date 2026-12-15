@@ -20,6 +20,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      deploy_configured: ${{ steps.deployment_config.outputs.configured }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -51,16 +53,24 @@ jobs:
           name: azure-app-package
           path: ai-data-analyst-azure.zip
           if-no-files-found: error
+      - name: Check deployment configuration
+        id: deployment_config
+        env:
+          DEPLOY_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME || secrets.AZURE_WEBAPP_NAME }}
+        run: |
+          if [[ -n "$DEPLOY_WEBAPP_NAME" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
 
   deploy:
-    if: github.ref == 'refs/heads/main' && vars.AZURE_WEBAPP_NAME != ''
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.deploy_configured == 'true'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       id-token: write
     env:
-      DEPLOY_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+      DEPLOY_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME || secrets.AZURE_WEBAPP_NAME }}
       DEPLOY_RESOURCE_GROUP: rg-ai-data-analyst
     steps:
       - uses: actions/download-artifact@v4
