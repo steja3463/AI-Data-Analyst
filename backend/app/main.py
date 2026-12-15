@@ -1,7 +1,10 @@
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from google import genai
 import truststore
 truststore.inject_into_ssl()
@@ -49,6 +52,8 @@ def health_check():
 
 @app.get("/health/gemini")
 def test_gemini():
+    if os.getenv("ENABLE_GEMINI_HEALTH_CHECK", "true").strip().lower() == "false":
+        raise HTTPException(status_code=404, detail="Not found")
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_gemini_api_key_here":
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY not configured in .env")
@@ -62,3 +67,15 @@ def test_gemini():
         return {"gemini_response": response.text.strip()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+frontend_index = frontend_dist / "index.html"
+if frontend_index.is_file():
+    @app.get("/", include_in_schema=False)
+    @app.get("/profile", include_in_schema=False)
+    @app.get("/trust/{section}", include_in_schema=False)
+    def frontend_page():
+        return FileResponse(frontend_index, headers={"Cache-Control": "no-cache"})
+
+    app.mount("/", StaticFiles(directory=frontend_dist), name="frontend")

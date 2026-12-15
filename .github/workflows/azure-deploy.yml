@@ -1,0 +1,83 @@
+name: Deploy AI Data Analyst to Azure
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: azure-app-service-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Test backend
+        run: |
+          python -m pip install -r backend/requirements.txt
+          python -m pytest backend/tests -q
+      - name: Build deployment ZIP
+        run: |
+          npm ci --prefix frontend
+          python scripts/package_azure.py ai-data-analyst-azure.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: azure-app-package
+          path: ai-data-analyst-azure.zip
+          if-no-files-found: error
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.AZURE_WEBAPP_NAME != ''
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      id-token: write
+    env:
+      DEPLOY_WEBAPP_NAME: ${{ vars.AZURE_WEBAPP_NAME }}
+      DEPLOY_RESOURCE_GROUP: rg-ai-data-analyst
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: azure-app-package
+      - name: Sign in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy ZIP
+        run: |
+          az webapp deploy --resource-group "$DEPLOY_RESOURCE_GROUP" \
+            --name "$DEPLOY_WEBAPP_NAME" \
+            --src-path ai-data-analyst-azure.zip --type zip
+      - name: Verify the live app
+        run: |
+          hostname=$(az webapp show --resource-group "$DEPLOY_RESOURCE_GROUP" \
+            --name "$DEPLOY_WEBAPP_NAME" --query defaultHostName --output tsv)
+          test -n "$hostname"
+          curl --fail --silent --show-error --retry 6 --retry-all-errors \
+            --retry-max-time 120 --max-time 20 "https://${hostname}/health" |
+            jq -e '.status == "ok"'
