@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="Output ZIP path outside the frontend build")
+    parser.add_argument("--revision", help="Git commit served as a deployment marker")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     frontend = root / "frontend"
@@ -30,6 +31,8 @@ def main() -> None:
         for asset in sorted(dist.rglob("*")):
             if asset.is_file():
                 archive.write(asset, asset.relative_to(root).as_posix())
+        if args.revision:
+            archive.writestr("frontend/dist/deployment.txt", args.revision + "\n")
     print(f"Created {output}")
 
 

@@ -47,7 +47,7 @@ jobs:
       - name: Build deployment ZIP
         run: |
           npm ci --prefix frontend
-          python scripts/package_azure.py ai-data-analyst-azure.zip
+          python scripts/package_azure.py ai-data-analyst-azure.zip --revision "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: azure-app-package
@@ -86,12 +86,28 @@ jobs:
         run: |
           az webapp deploy --resource-group "$DEPLOY_RESOURCE_GROUP" \
             --name "$DEPLOY_WEBAPP_NAME" \
-            --src-path ai-data-analyst-azure.zip --type zip
+            --src-path ai-data-analyst-azure.zip --type zip \
+            --async true --track-status false
       - name: Verify the live app
         run: |
           hostname=$(az webapp show --resource-group "$DEPLOY_RESOURCE_GROUP" \
             --name "$DEPLOY_WEBAPP_NAME" --query defaultHostName --output tsv)
           test -n "$hostname"
-          curl --fail --silent --show-error --retry 6 --retry-all-errors \
-            --retry-max-time 120 --max-time 20 "https://${hostname}/health" |
-            jq -e '.status == "ok"'
+          for attempt in {1..60}; do
+            if curl --fail --silent --max-time 10 "https://${hostname}/deployment.txt?rev=$GITHUB_SHA" |
+                grep -Fxq "$GITHUB_SHA" &&
+                curl --fail --silent --max-time 10 "https://${hostname}/health" |
+                jq -e '.status == "ok"' > /dev/null; then
+              echo "Azure is serving this commit and /health is OK."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Azure did not serve this commit and a healthy response within the verification window."
+          exit 1
+      - name: Report Azure deployment status
+        if: failure()
+        run: |
+          az webapp log deployment list --resource-group "$DEPLOY_RESOURCE_GROUP" \
+            --name "$DEPLOY_WEBAPP_NAME" \
+            --query '[0].{id:id,status:status,complete:complete,active:active}' --output json
