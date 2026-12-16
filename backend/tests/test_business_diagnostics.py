@@ -3,7 +3,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from agents.analytics_engine import run_ml_forecast
+from agents.analytics_engine import run_grouped_sales_forecast, run_ml_forecast
 from agents import graph
 from agents.nodes.business_diagnostics import run_business_diagnostic
 from backend.app.services.ingestion import build_sanitized_profile
@@ -144,6 +144,29 @@ def test_forecast_uses_the_requested_period(tmp_path, question, unit, first_peri
     assert result["forecast"][0]["period"] == first_period
     assert result["backtest_windows"] > 1
     assert result["mae"] <= result["baseline_mae"]
+    assert result["backtest_error_count"] >= result["backtest_windows"]
+    assert result["scenario_inputs"] == {"price": False, "volume": False, "discount": None}
+
+
+def test_forecast_scenarios_validate_training_data_per_group(tmp_path):
+    dates = pd.date_range("2025-01-01", "2025-12-31", freq="D")
+    path, _ = write_dataset(tmp_path, [
+        (day, group, 80, gross, qty, 20)
+        for day in dates
+        for group, gross, qty in (("valid", 100, 4), ("unreconciled", 120, None))
+    ], ["Order Date", "Category", "Sales", "Gross Sales", "Quantity", "Discount %"])
+
+    result = run_grouped_sales_forecast(
+        path, "Forecast sales for the next 2 months", "Category", ["valid", "unreconciled"], None, None,
+    )
+    assert result["success"]
+    groups = {entry["group"]: entry["scenario_inputs"] for entry in result["group_forecasts"]}
+    assert groups["valid"]["price"] and groups["valid"]["volume"]
+    assert groups["valid"]["discount"]["baseline_rate"] == pytest.approx(0.2)
+    assert groups["unreconciled"] == {"price": False, "volume": False, "discount": None}
+
+    units = run_ml_forecast(path, "Forecast units for the next 2 months", "valid")
+    assert units["scenario_inputs"] == {"price": False, "volume": True, "discount": None}
 
 
 def test_graph_combines_retrospective_diagnosis_and_forecast(tmp_path, monkeypatch):

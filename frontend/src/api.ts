@@ -58,6 +58,46 @@ export interface ExecutionStep {
   detail: string;
 }
 
+export interface ForecastScenarioInputs {
+  price: boolean;
+  volume: boolean;
+  discount: { baseline_rate: number } | null;
+}
+
+export interface ForecastPoint {
+  period: string;
+  forecast: number;
+  lower_95: number;
+  upper_95: number;
+}
+
+export interface ForecastResult {
+  success: boolean;
+  target_metric?: string;
+  model_name?: string;
+  horizon_periods?: number;
+  horizon_months?: number;
+  period_unit?: string;
+  projected_total?: number;
+  last_training_period?: string;
+  last_observed_period?: string;
+  historical_projection?: boolean;
+  low_confidence?: boolean;
+  missing_metric_records?: number;
+  backtest_windows?: number;
+  backtest_horizon_periods?: number;
+  backtest_error_count?: number;
+  mae?: number;
+  baseline_mae?: number;
+  rmse?: number;
+  mape_pct?: number | null;
+  wape_pct?: number | null;
+  interval_note?: string;
+  forecast?: Array<ForecastPoint | { group: string; projected_total: number }>;
+  group_forecasts?: Array<ForecastResult & { group: string }>;
+  scenario_inputs?: ForecastScenarioInputs;
+}
+
 export interface AnalysisResponse {
   trace_id?: string;
   guardrail_blocked?: boolean;
@@ -88,7 +128,7 @@ export interface AnalysisResponse {
   active_provider?: string;
   kpis?: KpiCard[];
   top_performers?: Array<Record<string, any>>;
-  ml_forecast?: Record<string, any> | null;
+  ml_forecast?: ForecastResult | null;
   execution_steps?: ExecutionStep[];
   verification_badges?: Record<string, any>;
   dashboard?: Record<string, any>;

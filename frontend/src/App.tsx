@@ -36,6 +36,7 @@ import ProfileModal from './components/ProfileModal';
 import ConfirmDialog from './components/ConfirmDialog';
 import LandingPage from './components/LandingPage';
 import ExecutiveSummary from './components/ExecutiveSummary';
+import ForecastDecisions from './components/ForecastDecisions';
 import Plot from './components/Chart';
 import TrustAssurancePage from './components/TrustAssurancePage';
 import AppSidebar from './components/AppSidebar';
@@ -2274,6 +2275,10 @@ export default function App() {
                       </div>
                     )}
                   </section>
+
+                  {analysis.ml_forecast?.success && (
+                    <ForecastDecisions forecast={analysis.ml_forecast} dark={themeMode === 'dark'} />
+                  )}
 
                   {analysis.charts.length > 0 && (
                     <section className="grid md:grid-cols-2 gap-4">

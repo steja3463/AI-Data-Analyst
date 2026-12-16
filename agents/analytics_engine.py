@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
+from agents.nodes.forecast_scenarios import forecast_scenario_inputs
 from backend.app.core.guardrails import redact_pii
 from backend.app.services.dataset_dates import normalize_business_dates
 def _clean_float_list(values) -> list[float]:
@@ -378,6 +379,7 @@ def _forecast_frame(df: pd.DataFrame, question: str, active_focus: str | None, f
         "missing_metric_records": missing_metric_records,
         "backtest_windows": len(cutoffs), "backtest_horizon_periods": max(tested_horizons),
         "baseline_mae": round(scores["Last observed value"], 2),
+        "backtest_error_count": len(residuals),
         "mape_pct": round(mape, 2) if mape is not None else None,
         "wape_pct": round(wape, 2) if wape is not None else None,
         "mae": round(scores[winner], 2), "rmse": round(float(np.sqrt(np.mean(residuals ** 2))), 2),
@@ -387,6 +389,7 @@ def _forecast_frame(df: pd.DataFrame, question: str, active_focus: str | None, f
         "projected_total": round(float(forecast.sum()), 2),
         "comparison_total": round(float(actual[-horizon:].sum()), 2) if len(actual) >= horizon else None,
         "projected_change": round(float(forecast.sum() - actual[-horizon:].sum()), 2) if len(actual) >= horizon else None,
+        "scenario_inputs": forecast_scenario_inputs(df.loc[periods.between(first_period, last_period)], target),
         "historical": [{"period": label(period), "actual": round(float(value), 2)} for period, value in series.tail(24).items()],
         "forecast": [
             {
