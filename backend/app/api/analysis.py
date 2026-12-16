@@ -17,6 +17,8 @@ from backend.app.core.observability import (
     start_trace_context,
 )
 from backend.app.core.session_store import session_manager
+from backend.app.services.dataset_storage import dataset_snapshot
+from backend.app.services.analysis_evidence import build_analysis_evidence
 from backend.app.core.security import get_current_user
 from backend.app.core.guardrails import redact_pii
 from backend.app.core.trust_assurance import build_assurance_evidence, persist_assurance_record
@@ -28,9 +30,11 @@ router = APIRouter(prefix="/api/analysis", tags=["Analysis"])
 class AskRequest(BaseModel):
     question: str
     thread_id: UUID | None = None
+    dataset_id: str | None = None
 
 
 class DashboardFilterRequest(BaseModel):
+    dataset_id: str | None = None
     filters: Dict[str, str] = {}
     selected_metric: Optional[str] = None
     active_focus: Optional[str] = None
@@ -61,8 +65,10 @@ def ask_analyst(
 ):
     if x_session_id != current_user["session_id"]:
         raise HTTPException(status_code=403, detail="This dataset session does not belong to the authenticated user session.")
-    active = session_manager.get_active_dataset(x_session_id)
+    active = session_manager.get_active_dataset(current_user["user_id"], payload.dataset_id)
     if not active:
+        if payload.dataset_id:
+            raise HTTPException(status_code=404, detail="This dataset version is unavailable in your workspace.")
         raise HTTPException(status_code=400, detail="Please upload a dataset first.")
     trace_id = start_trace_context()
     t_start = time.perf_counter()
@@ -110,17 +116,17 @@ def ask_analyst(
             "previous_products": previous_product_group(previous.get("verified_table") or []),
         }
     else:
+        transient = session_manager.transient_context(x_session_id, active["dataset_id"])
         context = {
-            "conversation_history": active["conversation_history"],
-            "active_focus": active.get("active_filters", {}).get("focus"),
-            "prev_sql": active.get("last_sql", ""),
-            "previous_products": active.get("previous_products", {}),
+            "conversation_history": transient.setdefault("conversation_history", []),
+            "active_focus": transient.get("focus"),
+            "prev_sql": transient.get("last_sql", ""),
+            "previous_products": transient.get("previous_products", {}),
         }
 
     initial_state = {
         "session_id": x_session_id,
         "question": payload.question,
-        "parquet_path": active["parquet_path"],
         "profile": active["profile"],
         **context,
         "sql_query": "",
@@ -132,7 +138,8 @@ def ask_analyst(
     }
 
     try:
-        final_state = analyst_graph.invoke(initial_state)
+        with dataset_snapshot(active) as parquet_path:
+            final_state = analyst_graph.invoke({**initial_state, "parquet_path": parquet_path})
     except Exception:
         # Persist a redacted failure record without changing the existing API error behavior.
         total_ms = int((time.perf_counter() - t_start) * 1000)
@@ -190,13 +197,13 @@ def ask_analyst(
     query_results = final_state.get("query_results") or {}
     if not suppress_analytics and not thread_id:
         if query_results.get("success"):
-            active["previous_products"] = previous_product_group(query_results.get("rows") or [])
+            transient["previous_products"] = previous_product_group(query_results.get("rows") or [])
             if final_state.get("sql_query") and not str(final_state["sql_query"]).startswith("--"):
-                active["last_sql"] = final_state["sql_query"]
-        active["active_filters"]["focus"] = final_state.get("active_focus")
-        active["last_narrative"] = final_state.get("narrative")
-        active["conversation_history"].append({"role": "user", "content": final_state["question"]})
-        active["conversation_history"].append({
+                transient["last_sql"] = final_state["sql_query"]
+        transient["focus"] = final_state.get("active_focus")
+        transient["last_narrative"] = final_state.get("narrative")
+        transient["conversation_history"].append({"role": "user", "content": final_state["question"]})
+        transient["conversation_history"].append({
             "role": "assistant",
             "content": (final_state.get("narrative") or {}).get("executive_summary", ""),
         })
@@ -210,6 +217,8 @@ def ask_analyst(
         "question": redact_pii(str(final_state.get("question", payload.question)))[0],
         "dataset_id": active["dataset_id"],
         "dataset_name": redact_pii(str(active.get("filename") or ""))[0],
+        "dataset_version": active.get("version"),
+        "analysis_evidence": None if suppress_analytics or final_state.get("sql_error") else build_analysis_evidence(active, final_state),
         "dataset_metadata": {
             key: dataset_profile[key]
             for key in ("row_count", "column_count", "columns", "dtypes")
@@ -246,8 +255,10 @@ def filter_dashboard(
 ):
     if x_session_id != current_user["session_id"]:
         raise HTTPException(status_code=403, detail="This dataset session does not belong to the authenticated user session.")
-    active = session_manager.get_active_dataset(x_session_id)
+    active = session_manager.get_active_dataset(current_user["user_id"], req.dataset_id)
     if not active:
+        if req.dataset_id:
+            raise HTTPException(status_code=404, detail="This dataset version is unavailable in your workspace.")
         raise HTTPException(status_code=400, detail="Please upload a dataset first.")
     if is_kill_switch_active():
         raise HTTPException(
@@ -255,13 +266,10 @@ def filter_dashboard(
             detail="AI Monitor Kill Switch is currently active. All AI requests are paused by Admin.",
         )
 
-    dashboard = build_dynamic_dashboard(
-        parquet_path=active["parquet_path"],
-        active_focus=req.active_focus,
-        filters=req.filters,
-        selected_metric=req.selected_metric,
-        date_from=req.date_from,
-        date_to=req.date_to,
-        granularity=req.granularity,
-    )
+    with dataset_snapshot(active) as parquet_path:
+        dashboard = build_dynamic_dashboard(
+            parquet_path=parquet_path, active_focus=req.active_focus, filters=req.filters,
+            selected_metric=req.selected_metric, date_from=req.date_from, date_to=req.date_to,
+            granularity=req.granularity,
+        )
     return _json_safe({"dashboard": dashboard})

@@ -144,6 +144,7 @@ class AnalystState(TypedDict, total=False):
     query_results: Dict[str, Any]
     retry_count: int
     ml_forecast: Dict[str, Any]
+    evidence_queries: List[Dict[str, str]]
     charts: List[Dict[str, Any]]
     narrative: Dict[str, Any]
     active_provider: str

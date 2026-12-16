@@ -36,6 +36,7 @@ import ProfileModal from './components/ProfileModal';
 import ConfirmDialog from './components/ConfirmDialog';
 import LandingPage from './components/LandingPage';
 import ExecutiveSummary from './components/ExecutiveSummary';
+import AnalysisEvidence from './components/AnalysisEvidence';
 import ForecastDecisions from './components/ForecastDecisions';
 import Plot from './components/Chart';
 import TrustAssurancePage from './components/TrustAssurancePage';
@@ -79,11 +80,13 @@ function ExportToolbar({ filename, analysis }: { filename: string; analysis: Ana
   </div>;
 }
 
-function BusinessNarrative({ narrative }: { narrative: AnalysisResponse['narrative'] }) {
+function BusinessNarrative({ narrative, linkEvidence }: {
+  narrative: AnalysisResponse['narrative']; linkEvidence?: (value: string) => React.ReactNode;
+}) {
   if (!narrative) return null;
   const { executive_summary, formatted_summary, key_insights = [], recommendations = [] } = narrative;
   return <>
-    <ExecutiveSummary text={executive_summary} formatted={formatted_summary} />
+    <ExecutiveSummary text={executive_summary} formatted={formatted_summary} linkEvidence={linkEvidence} />
     {(key_insights.length > 0 || recommendations.length > 0) && (
       <div className="ai-answer-details">
         {key_insights.length > 0 && <div>
@@ -392,6 +395,7 @@ export default function App() {
   // Multi-dataset state
   const [datasets, setDatasets] = useState<any[]>([]);
   const [datasetInfo, setDatasetInfo] = useState<any>(null);
+  const datasetRequest = useRef(0);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string>('');
   const [dragActive, setDragActive] = useState(false);
@@ -510,16 +514,19 @@ export default function App() {
     setDashInsightsOpen(false);
   };
 
-  const refreshDatasets = async () => {
+  const refreshDatasets = async (restoreSelection = true) => {
+    const request = ++datasetRequest.current;
+    const session = localStorage.getItem('aba_session_id');
     try {
       const res = await listDatasets();
+      if (request !== datasetRequest.current || session !== localStorage.getItem('aba_session_id')) return;
       const items = res.datasets || [];
       setDatasets(items);
-      const active = items.find((d: any) => d.dataset_id === res.active_dataset_id) || null;
-      setDatasetInfo(active);
+      if (restoreSelection) setDatasetInfo(items.find((d: any) => d.dataset_id === res.active_dataset_id) || null);
     } catch {
-      setDatasets([]);
-      setDatasetInfo(null);
+      if (request === datasetRequest.current && session === localStorage.getItem('aba_session_id')) {
+        setError('Could not refresh your dataset workspace. Try again.');
+      }
     }
   };
 
@@ -704,6 +711,7 @@ export default function App() {
 
   const processFiles = async (fileList: File[]) => {
     if (!fileList.length) return;
+    const session = localStorage.getItem('aba_session_id');
     setUploading(true);
     setError(null);
     const failed: string[] = [];
@@ -711,6 +719,7 @@ export default function App() {
     try {
       let lastUploaded: any = null;
       for (let i = 0; i < fileList.length; i++) {
+        if (session !== localStorage.getItem('aba_session_id')) return;
         const file = fileList[i];
         setUploadProgress(
           fileList.length > 1 ? `Uploading ${i + 1}/${fileList.length}...` : 'Processing...'
@@ -723,6 +732,7 @@ export default function App() {
         }
       }
 
+      if (session !== localStorage.getItem('aba_session_id')) return;
       if (lastUploaded) {
         setDatasetInfo(lastUploaded);
         setSelectedArchive(null);
@@ -744,33 +754,43 @@ export default function App() {
 
   const handleSelectDataset = async (datasetId: string) => {
     if (datasetInfo?.dataset_id === datasetId) return;
+    const request = ++datasetRequest.current;
+    const session = localStorage.getItem('aba_session_id');
     setError(null);
     try {
       const selected = await selectDataset(datasetId);
+      if (request !== datasetRequest.current || session !== localStorage.getItem('aba_session_id')) return;
       setDatasetInfo(selected);
+      setDatasets((items) => items.some((item) => item.dataset_id === datasetId) ? items : [...items, selected]);
       setSelectedArchive(null);
       setDashboardOpen(false);
       resetDashboardControls();
       setStepsExpanded(false);
-      await refreshDatasets();
     } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to switch dataset.');
+      if (request === datasetRequest.current && session === localStorage.getItem('aba_session_id')) {
+        setError(err.response?.status === 404
+          ? 'This conversation’s dataset version is unavailable. Select or upload a dataset to continue.'
+          : 'Could not open the dataset workspace. Try again.');
+      }
     }
   };
 
   const performRemoveDataset = async (datasetId: string) => {
     setError(null);
+    const session = localStorage.getItem('aba_session_id');
     const res = await deleteDataset(datasetId);
+    if (session !== localStorage.getItem('aba_session_id')) return;
     const nextActive = res.active_dataset || null;
-    setDatasetInfo(nextActive);
+    const linkedVersionRemoved = latestRun?.response.dataset_id === datasetId && datasetInfo?.dataset_id === datasetId;
+    setDatasetInfo(linkedVersionRemoved ? null : nextActive);
     if (datasetInfo?.dataset_id === datasetId) {
       setActiveRunId(null);
       setDashboardOpen(false);
       resetDashboardControls();
       setStepsExpanded(false);
     }
-    await refreshDatasets();
-    setToast('Dataset deleted.');
+    await refreshDatasets(!linkedVersionRemoved);
+    setToast('Dataset version deleted.');
   };
 
   const handleRemoveDataset = (e: React.MouseEvent, datasetId: string) => {
@@ -778,7 +798,7 @@ export default function App() {
     const dataset = datasets.find((item) => item.dataset_id === datasetId);
     setConfirmation({
       title: 'Delete dataset?',
-      description: `â€œ${dataset?.filename || 'This dataset'}â€ will be permanently removed from this session. This does not delete conversation history.`,
+      description: `Delete ${dataset?.filename || 'this dataset'}${dataset?.version ? ` version ${dataset.version}` : ''} from your workspace? Saved answers and evidence will still be available.`,
       confirmLabel: 'Delete dataset',
       onConfirm: () => performRemoveDataset(datasetId),
     });
@@ -817,7 +837,7 @@ export default function App() {
     setStepsExpanded(false);
     setSelectedArchive(null);
     try {
-      const res = await askAnalyst(q, threadId);
+      const res = await askAnalyst(q, threadId, datasetInfo.dataset_id);
       if (sessionId !== localStorage.getItem('aba_session_id')) return;
       const runStatus = res.guardrail_blocked
         ? 'Blocked'
@@ -875,6 +895,7 @@ export default function App() {
     setError(null);
     try {
       const res = await filterDashboard({
+        dataset_id: datasetInfo.dataset_id,
         filters: nextFilters,
         selected_metric: nextMetric,
         active_focus: analysis?.active_focus ?? null,
@@ -983,7 +1004,7 @@ export default function App() {
 
   const requestLogout = () => setConfirmation({
     title: 'Sign out?',
-    description: 'You will be signed out of this device. Your account and saved conversations will remain available when you sign in again.',
+    description: 'You will be signed out of this device. Your saved datasets and conversations will be available when you sign in again.',
     confirmLabel: 'Sign out',
     onConfirm: handleLogout,
   });
@@ -1985,6 +2006,11 @@ export default function App() {
                                   setError(null);
                                   setQuestion('');
                                   setDashboardOpen(false);
+                                  const source = latest.response.dataset_id;
+                                  if (source && datasetInfo?.dataset_id !== source) {
+                                    setDatasetInfo(null);
+                                    void handleSelectDataset(source);
+                                  }
                                   if (window.matchMedia('(max-width: 760px)').matches) setLeftSidebarOpen(false);
                                 }}
                                 className={`w-full text-left px-2.5 py-2 pr-9 rounded-lg transition cursor-pointer ${
@@ -2082,7 +2108,9 @@ export default function App() {
             <div className="min-w-0 flex-1">
               <span className="ai-workspace-eyebrow">Workspace / Analysis</span>
               <h1>AI Business Analyst</h1>
-              <p>{datasetInfo ? `Working with ${datasetInfo.filename}` : 'Upload a CSV or Excel dataset to begin an analysis.'}</p>
+              <p>{datasetInfo
+                ? `Working with ${datasetInfo.filename}${datasetInfo.version != null ? ` · Version ${datasetInfo.version}` : ''}`
+                : 'Upload a CSV or Excel dataset to begin an analysis.'}</p>
             </div>
           </header>
           <div ref={chatCanvasRef} className={`flex-1 overflow-y-auto ai-workspace-canvas${showChatWelcome ? ' ai-workspace-canvas--welcome' : ''}`}>
@@ -2173,8 +2201,7 @@ export default function App() {
                     </div>
                   </div>
                   <p className="text-xs text-stone-500">
-                    Raw rows were wiped on logout for zero-retention privacy. Re-upload this dataset
-                    in the Data panel to run new live queries.
+                    This is a saved session summary. Select its dataset version in the Data panel to run new queries.
                   </p>
                 </div>
               )}
@@ -2254,7 +2281,9 @@ export default function App() {
                       </div>
                     </div>
 
-                    <BusinessNarrative narrative={analysis.narrative} />
+                    <AnalysisEvidence key={run.id} analysis={analysis}>
+                      {(linkEvidence) => <BusinessNarrative narrative={analysis.narrative} linkEvidence={linkEvidence} />}
+                    </AnalysisEvidence>
 
                     {analysis.narrative.follow_up_questions?.length > 0 && (
                       <div className="pt-4 border-t border-stone-100">
@@ -2574,8 +2603,7 @@ export default function App() {
                   Drop one or more CSV / XLSX files
                 </p>
                 <p className="text-[11px] text-stone-500 mt-1 leading-relaxed">
-                  Up to 50 MB each. Select multiple files at once and click any dataset below to
-                  analyze it.
+                  Up to 50 MB each. Uploaded files stay in your account until you remove their versions.
                 </p>
                 <button
                   onClick={() => fileInputRef.current?.click()}
@@ -2622,6 +2650,7 @@ export default function App() {
                               <p className="text-[11px] text-stone-500 mt-1">
                                 {ds.profile?.summary?.row_count?.toLocaleString?.() ?? 0} rows Â·{' '}
                                 {ds.profile?.summary?.column_count ?? 0} columns
+                                {ds.version != null && ` · Version ${ds.version}`}
                               </p>
                             </div>
                             <button
@@ -2645,8 +2674,7 @@ export default function App() {
               )}
 
               <p className="text-[11px] text-stone-500 leading-relaxed">
-                Each uploaded dataset stays strictly isolated in its own Parquet file. Click any
-                dataset to switch context, or remove it anytime.
+                Datasets are saved to your account. Upload an updated file with the same name to create a version, or select any saved version to analyze it.
               </p>
             </div>
           ) : (

@@ -165,6 +165,7 @@ def requested_forecast_group(question: str, columns: list) -> dict | None:
 class DiagnosticRun:
     parquet_path: str
     steps: list[dict] = field(default_factory=list)
+    evidence_queries: list[dict] = field(default_factory=list)
     sql: str = ""
     error: str | None = None
     blocked: bool = False
@@ -175,6 +176,8 @@ class DiagnosticRun:
         self.sql = sql
         self.error = result.get("error")
         self.blocked = bool(result.get("guardrail_blocked"))
+        if result["success"]:
+            self.evidence_queries.append({"label": label, "sql": sql})
         self.steps.append({
             "step": label, "status": "completed" if result["success"] else "warning",
             "duration_ms": round((time.perf_counter() - started) * 1000, 1),
@@ -194,6 +197,7 @@ class DiagnosticRun:
             "query_results": {"success": bool(answer_rows) and not self.error, "columns": list(answer_rows[0]) if answer_rows else [], "rows": answer_rows},
             "narrative": {"executive_summary": summary, "key_insights": insights or [], "recommendations": actions or [], "follow_up_questions": follow_ups or []},
             "diagnostic_evidence": evidence or {},
+            "evidence_queries": self.evidence_queries,
             "execution_steps": self.steps,
         }
 

@@ -98,6 +98,30 @@ export interface ForecastResult {
   scenario_inputs?: ForecastScenarioInputs;
 }
 
+export interface AnalysisEvidenceSnapshot {
+  source: {
+    dataset_id: string;
+    filename: string;
+    version?: number | null;
+    uploaded_at?: string | null;
+    date_coverage?: { column: string; start: string; end: string } | null;
+  };
+  focus?: string | null;
+  forecast_period?: { start: string; end: string };
+  dashboard_period?: { start?: string | null; end?: string | null };
+  dashboard_filters?: Record<string, string>;
+  training_end?: string;
+  metric_definitions: Array<{ label: string; expression: string }>;
+  headline_metrics?: Array<{ label: string; value: number | null }>;
+  queries: Array<{
+    label: string;
+    filters: string[];
+    date_bounds: string[];
+    metrics: Array<{ label: string; expression: string }>;
+    sql: string;
+  }>;
+}
+
 export interface AnalysisResponse {
   trace_id?: string;
   guardrail_blocked?: boolean;
@@ -106,6 +130,8 @@ export interface AnalysisResponse {
   dataset_metadata?: Record<string, unknown>;
   dataset_id: string;
   dataset_name?: string;
+  dataset_version?: number | null;
+  analysis_evidence?: AnalysisEvidenceSnapshot | null;
   saved_turn_id?: string;
   active_focus: string | null;
   narrative: {
@@ -143,8 +169,8 @@ export async function uploadDataset(file: File) {
   return res.data;
 }
 
-export async function askAnalyst(question: string, threadId: string): Promise<AnalysisResponse & { saved_turn_id: string }> {
-  const res = await api.post('/api/analysis/ask', { question, thread_id: threadId });
+export async function askAnalyst(question: string, threadId: string, datasetId: string): Promise<AnalysisResponse & { saved_turn_id: string }> {
+  const res = await api.post('/api/analysis/ask', { question, thread_id: threadId, dataset_id: datasetId });
   return res.data;
 }
 
@@ -311,6 +337,7 @@ export async function toggleKillSwitch(enabled: boolean) {
 }
 
 export async function filterDashboard(payload: {
+  dataset_id?: string;
   filters: Record<string, string>;
   selected_metric?: string;
   active_focus?: string | null;

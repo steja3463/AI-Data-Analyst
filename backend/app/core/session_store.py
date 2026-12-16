@@ -1,167 +1,193 @@
-import shutil
-from datetime import datetime, timezone
+from datetime import timezone
+from hashlib import sha256
+import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
 
-from backend.app.core.database import SessionHistory, SessionLocal
+from fastapi import HTTPException
+from sqlalchemy import update
+
+from backend.app.core.database import (
+    DatasetVersionCounter, DatasetWorkspace, SessionHistory, SessionLocal,
+    User, UserSession, WorkspaceDataset,
+)
+from backend.app.services.dataset_storage import configured_container, delete_dataset_file, store_dataset
+
+
+log = logging.getLogger(__name__)
+
+
+def dataset_payload(row: WorkspaceDataset) -> dict:
+    timestamp = row.created_at
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return {
+        "dataset_id": row.id, "filename": row.filename, "version": row.version,
+        "profile": row.profile, "pii_columns": row.pii_columns,
+        "loaded_at": timestamp.isoformat(),
+    }
 
 
 class SessionManager:
+    """Persist the workspace and keep temporary context for callers without a saved thread."""
+
     def __init__(self):
-        # Maps session_id -> {"active_dataset_id": str | None, "datasets": {dataset_id: {...}}}
-        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._session_context: dict[str, dict[str, dict]] = {}
 
-    def _get_or_create_session(self, session_id: str) -> Dict[str, Any]:
-        if session_id not in self._sessions:
-            self._sessions[session_id] = {
-                "active_dataset_id": None,
-                "datasets": {},
-            }
-        return self._sessions[session_id]
+    def transient_context(self, session_id: str, dataset_id: str) -> dict:
+        return self._session_context.setdefault(session_id, {}).setdefault(dataset_id, {})
 
-    def set_active_dataset(self, session_id: str, dataset_meta: Dict[str, Any]) -> Dict[str, Any]:
-        """Adds an uploaded dataset to the session with isolated state and makes it active."""
-        sess = self._get_or_create_session(session_id)
-        ds_id = dataset_meta["dataset_id"]
+    @staticmethod
+    def lock_user(db, user_id: int) -> None:
+        # Serialize uploads, selection and removal even when SQLite is used locally.
+        if not db.execute(update(User).where(User.id == user_id).values(id=User.id)).rowcount:
+            raise HTTPException(404, "Workspace account not found.")
 
-        entry = {
-            "dataset_id": ds_id,
-            "content_hash": dataset_meta.get("content_hash"),
-            "filename": dataset_meta["filename"],
-            "parquet_path": dataset_meta["parquet_path"],
-            "profile": dataset_meta["profile"],
-            "pii_columns": dataset_meta.get("pii_columns", []),
-            "upload_guardrail_checks": dataset_meta.get("upload_guardrail_checks", {}),
-            "formula_cells_sanitized": dataset_meta.get("formula_cells_sanitized", 0),
-            "active_filters": {},
-            "conversation_history": [],
-            "last_sql": "",
-            "last_narrative": None,
-            "loaded_at": datetime.now(timezone.utc).isoformat(),
-        }
-        sess["datasets"][ds_id] = entry
-        sess["active_dataset_id"] = ds_id
-        return entry
+    @staticmethod
+    def _datasets(db, user_id: int):
+        return db.query(WorkspaceDataset).filter_by(user_id=user_id)
 
-    def get_active_dataset(self, session_id: str) -> Optional[Dict[str, Any]]:
-        sess = self._sessions.get(session_id)
-        if not sess or not sess.get("active_dataset_id"):
-            return None
-        return sess["datasets"].get(sess["active_dataset_id"])
+    @staticmethod
+    def _workspace(db, user_id: int) -> DatasetWorkspace:
+        workspace = db.get(DatasetWorkspace, user_id)
+        if workspace is None:
+            workspace = DatasetWorkspace(user_id=user_id)
+            db.add(workspace)
+        return workspace
 
-    def list_datasets(self, session_id: str) -> Dict[str, Any]:
-        sess = self._sessions.get(session_id)
-        if not sess:
-            return {"active_dataset_id": None, "datasets": []}
-
-        active_id = sess.get("active_dataset_id")
-        items = [
-            {
-                "dataset_id": ds["dataset_id"],
-                "filename": ds["filename"],
-                "pii_columns": ds.get("pii_columns", []),
-                "profile": ds["profile"],
-                "loaded_at": ds.get("loaded_at"),
-                "is_active": ds["dataset_id"] == active_id,
-            }
-            for ds in sess["datasets"].values()
-        ]
-        # Most recently uploaded first
-        items.sort(key=lambda x: x.get("loaded_at") or "", reverse=True)
-        return {"active_dataset_id": active_id, "datasets": items}
-
-    def select_dataset(self, session_id: str, dataset_id: str) -> Optional[Dict[str, Any]]:
-        sess = self._sessions.get(session_id)
-        if not sess or dataset_id not in sess["datasets"]:
-            return None
-        sess["active_dataset_id"] = dataset_id
-        return sess["datasets"][dataset_id]
-
-    def remove_dataset(self, session_id: str, dataset_id: str) -> Dict[str, Any]:
-        """Removes one dataset from RAM and deletes its isolated Parquet file from disk."""
-        sess = self._sessions.get(session_id)
-        if not sess or dataset_id not in sess["datasets"]:
-            return {"removed": False, "active_dataset": None}
-
-        removed = sess["datasets"].pop(dataset_id)
-        parquet_file = Path(removed["parquet_path"])
-        if parquet_file.exists():
-            try:
-                parquet_file.unlink()
-            except OSError:
-                pass
-
-        # If the removed dataset was active, fall back to the most recent remaining dataset (or None)
-        if sess.get("active_dataset_id") == dataset_id:
-            remaining = list(sess["datasets"].values())
-            if remaining:
-                remaining.sort(key=lambda x: x.get("loaded_at") or "", reverse=True)
-                sess["active_dataset_id"] = remaining[0]["dataset_id"]
-            else:
-                sess["active_dataset_id"] = None
-
-        return {
-            "removed": True,
-            "removed_dataset_id": dataset_id,
-            "active_dataset": self.get_active_dataset(session_id),
-        }
-
-    def logout_session(self, session_id: str, save_to_history: bool = False) -> Dict[str, Any]:
-        """Purges all datasets in the session from RAM and disk; archives summaries if opted in."""
-        sess = self._sessions.pop(session_id, None)
-        if not sess or not sess["datasets"]:
-            return {"status": "no_active_session"}
-
-        datasets_list = list(sess["datasets"].values())
-
-        # Remove the entire session Parquet folder from disk
-        first_path = Path(datasets_list[0]["parquet_path"]).parent
-        if first_path.exists():
-            shutil.rmtree(first_path, ignore_errors=True)
-
-        if save_to_history:
-            db = SessionLocal()
-            try:
-                for ds in datasets_list:
-                    summary_text = (ds.get("last_narrative") or {}).get("executive_summary")
-                    record = SessionHistory(
-                        session_id=session_id,
-                        dataset_id=ds["dataset_id"],
-                        filename=ds["filename"],
-                        summary_profile=ds["profile"]["summary"],
-                        executive_summary=summary_text,
-                    )
-                    db.add(record)
+    def save_dataset(self, user_id: int, metadata: dict) -> dict:
+        filename = metadata["filename"][:255]
+        filename_key = sha256(filename.strip().casefold().encode()).hexdigest()
+        container = configured_container()
+        dataset_id = metadata["dataset_id"]
+        with SessionLocal() as db:
+            self.lock_user(db, user_id)
+            workspace = self._workspace(db, user_id)
+            latest = self._datasets(db, user_id).filter_by(filename_key=filename_key).order_by(WorkspaceDataset.version.desc()).first()
+            counter = db.get(DatasetVersionCounter, (user_id, filename_key))
+            if latest and counter and latest.version == counter.last_version and latest.content_hash == metadata["content_hash"]:
+                workspace.active_dataset_id = latest.id
+                result = dataset_payload(latest)
                 db.commit()
-            finally:
-                db.close()
-            return {"status": "logged_out_and_archived", "archived_count": len(datasets_list)}
+                return result
 
-        return {"status": "logged_out_and_wiped"}
+            if counter is None:
+                counter = DatasetVersionCounter(user_id=user_id, filename_key=filename_key, last_version=0)
+                db.add(counter)
+            counter.last_version += 1
+            row = WorkspaceDataset(
+                id=dataset_id, user_id=user_id, filename_key=filename_key, filename=filename,
+                version=counter.last_version, content_hash=metadata["content_hash"], container_url=container,
+                profile=metadata["profile"], pii_columns=metadata["pii_columns"],
+                upload_guardrail_checks=metadata["upload_guardrail_checks"],
+                formula_cells_sanitized=metadata["formula_cells_sanitized"],
+            )
+            db.add(row)
+            workspace.active_dataset_id = dataset_id
+            db.flush()
+            result = dataset_payload(row)
+            try:
+                store_dataset(user_id, dataset_id, container, Path(metadata["parquet_path"]))
+                db.commit()
+            except Exception:
+                db.rollback()
+                try:
+                    with SessionLocal() as check:
+                        if check.get(WorkspaceDataset, dataset_id) is None:
+                            delete_dataset_file(user_id, dataset_id, container)
+                except Exception:
+                    log.warning("Could not confirm cleanup for uncommitted dataset %s", dataset_id)
+                raise
+            return result
 
-    def get_history(self, session_id: str) -> List[Dict[str, Any]]:
-        db = SessionLocal()
-        try:
-            parts = (session_id or "").split("_")
-            query = db.query(SessionHistory)
-            if len(parts) >= 3 and parts[0] == "sess":
-                query = query.filter(SessionHistory.session_id.like(f"sess_{parts[1]}_%"))
+    def list_datasets(self, user_id: int) -> dict:
+        with SessionLocal() as db:
+            workspace = db.get(DatasetWorkspace, user_id)
+            active_id = workspace.active_dataset_id if workspace else None
+            rows = self._datasets(db, user_id).order_by(WorkspaceDataset.created_at.desc(), WorkspaceDataset.id.desc()).all()
+            return {
+                "active_dataset_id": active_id if any(row.id == active_id for row in rows) else None,
+                "datasets": [{**dataset_payload(row), "is_active": row.id == active_id} for row in rows],
+            }
+
+    def get_active_dataset(self, user_id: int, dataset_id: str | None = None) -> dict | None:
+        with SessionLocal() as db:
+            if dataset_id is None:
+                workspace = db.get(DatasetWorkspace, user_id)
+                dataset_id = workspace.active_dataset_id if workspace else None
+            row = self._datasets(db, user_id).filter_by(id=dataset_id).first() if dataset_id else None
+            if row is None:
+                return None
+            return {
+                **dataset_payload(row), "user_id": user_id, "content_hash": row.content_hash,
+                "container_url": row.container_url, "upload_guardrail_checks": row.upload_guardrail_checks,
+                "formula_cells_sanitized": row.formula_cells_sanitized,
+            }
+
+    def select_dataset(self, user_id: int, dataset_id: str) -> dict | None:
+        with SessionLocal() as db:
+            self.lock_user(db, user_id)
+            row = self._datasets(db, user_id).filter_by(id=dataset_id).first()
+            if row is None:
+                return None
+            self._workspace(db, user_id).active_dataset_id = row.id
+            result = dataset_payload(row)
+            db.commit()
+            return result
+
+    def remove_dataset(self, user_id: int, dataset_id: str) -> dict:
+        with SessionLocal() as db:
+            self.lock_user(db, user_id)
+            query = self._datasets(db, user_id)
+            row = query.filter_by(id=dataset_id).first()
+            if row is None:
+                return {"removed": False}
+            workspace = self._workspace(db, user_id)
+            if workspace.active_dataset_id == dataset_id:
+                active = query.filter(WorkspaceDataset.id != dataset_id).order_by(WorkspaceDataset.created_at.desc(), WorkspaceDataset.id.desc()).first()
+                workspace.active_dataset_id = active.id if active else None
             else:
-                query = query.filter(SessionHistory.session_id == session_id)
+                active = query.filter_by(id=workspace.active_dataset_id).first()
+            delete_dataset_file(user_id, dataset_id, row.container_url)
+            db.delete(row)
+            result = {"removed": True, "removed_dataset_id": dataset_id, "active_dataset": dataset_payload(active) if active else None}
+            db.commit()
+            return result
 
-            records = query.order_by(SessionHistory.archived_at.desc()).limit(25).all()
-            return [
-                {
-                    "dataset_id": r.dataset_id,
-                    "filename": r.filename,
-                    "summary_profile": r.summary_profile,
-                    "executive_summary": r.executive_summary,
-                    "created_at": r.archived_at.isoformat() if r.archived_at else None,
-                }
-                for r in records
-            ]
-        finally:
-            db.close()
+    def logout_session(self, user_id: int, session_id: str, save_to_history: bool = False) -> dict:
+        context = self._session_context.pop(session_id, {})
+        if save_to_history:
+            with SessionLocal() as db:
+                self.lock_user(db, user_id)
+                workspace = db.get(DatasetWorkspace, user_id)
+                row = self._datasets(db, user_id).filter_by(id=workspace.active_dataset_id).first() if workspace else None
+                if row and not db.query(SessionHistory).filter_by(session_id=session_id, dataset_id=row.id).first():
+                    narrative = context.get(row.id, {}).get("last_narrative") or {}
+                    db.add(SessionHistory(
+                        session_id=session_id, dataset_id=row.id, filename=row.filename,
+                        summary_profile=row.profile.get("summary", {}), executive_summary=narrative.get("executive_summary"),
+                    ))
+                    db.commit()
+                    return {"status": "logged_out_and_archived", "archived_count": 1}
+        return {"status": "workspace_saved"}
+
+    def get_history(self, user_id: int) -> list[dict]:
+        with SessionLocal() as db:
+            owned_sessions = db.query(UserSession.session_id).filter_by(user_id=user_id)
+            records = db.query(SessionHistory).filter(SessionHistory.session_id.in_(owned_sessions.statement)).order_by(SessionHistory.archived_at.desc()).limit(25).all()
+            return [{
+                "dataset_id": row.dataset_id, "filename": row.filename, "summary_profile": row.summary_profile,
+                "executive_summary": row.executive_summary, "created_at": row.archived_at.isoformat() if row.archived_at else None,
+            } for row in records]
+
+    def delete_account_workspace(self, db, user_id: int, session_ids: list[str]) -> None:
+        self.lock_user(db, user_id)
+        for row in self._datasets(db, user_id).all():
+            delete_dataset_file(user_id, row.id, row.container_url)
+            db.delete(row)
+        db.query(DatasetVersionCounter).filter_by(user_id=user_id).delete()
+        db.query(DatasetWorkspace).filter_by(user_id=user_id).delete()
+        for session_id in session_ids:
+            self._session_context.pop(session_id, None)
 
 
 session_manager = SessionManager()

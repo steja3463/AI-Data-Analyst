@@ -1,7 +1,7 @@
 import os
 from datetime import datetime, timezone
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, JSON, inspect, text
+from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, JSON, UniqueConstraint, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base, validates
 from sqlalchemy import create_engine, Column, Integer, Float, String, Text, DateTime, JSON, Boolean
 load_dotenv(override=True)
@@ -57,6 +57,39 @@ class UserSession(Base):
     user_id = Column(Integer, index=True, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class DatasetWorkspace(Base):
+    __tablename__ = "dataset_workspaces"
+
+    user_id = Column(Integer, primary_key=True)
+    active_dataset_id = Column(String(64), nullable=True)
+
+
+class DatasetVersionCounter(Base):
+    __tablename__ = "dataset_version_counters"
+
+    user_id = Column(Integer, primary_key=True)
+    filename_key = Column(String(64), primary_key=True)
+    last_version = Column(Integer, nullable=False)
+
+
+class WorkspaceDataset(Base):
+    __tablename__ = "workspace_datasets"
+    __table_args__ = (UniqueConstraint("user_id", "filename_key", "version"),)
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    filename_key = Column(String(64), nullable=False)
+    filename = Column(String(255), nullable=False)
+    version = Column(Integer, nullable=False)
+    content_hash = Column(String(64), nullable=False)
+    container_url = Column(Text, nullable=True)
+    profile = Column(JSON, nullable=False)
+    pii_columns = Column(JSON, nullable=False)
+    upload_guardrail_checks = Column(JSON, nullable=False)
+    formula_cells_sanitized = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class Conversation(Base):

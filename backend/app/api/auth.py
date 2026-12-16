@@ -248,8 +248,7 @@ def delete_account(payload: PasswordConfirmRequest, current_user: dict = Depends
             raise HTTPException(status_code=400, detail="Password confirmation failed.")
         session_ids = [s.session_id for s in db.query(UserSession).filter(UserSession.user_id == user.id).all()]
         from backend.app.core.session_store import session_manager
-        for session_id in session_ids:
-            session_manager.logout_session(session_id, save_to_history=False)
+        session_manager.delete_account_workspace(db, user.id, session_ids)
         traces = db.query(AgentTrace).filter(AgentTrace.session_id.in_(session_ids)).all() if session_ids else []
         trace_ids = [t.trace_id for t in traces]
         if trace_ids:

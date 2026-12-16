@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import zipfile
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -429,7 +430,8 @@ def test_irrelevant_question_is_blocked_and_traced_with_zero_tokens(isolated_db,
         "active_filters": {"focus": "Europe"},
         "last_sql": "SELECT SUM(TotalRevenue) FROM dataset",
     }
-    monkeypatch.setattr(analysis.session_manager, "get_active_dataset", lambda _: active)
+    monkeypatch.setattr(analysis.session_manager, "get_active_dataset", lambda *_: active)
+    monkeypatch.setattr(analysis, "dataset_snapshot", lambda row: nullcontext(row["parquet_path"]))
 
     result = analysis.ask_analyst(
         analysis.AskRequest(question="How was the movie last week?"),
@@ -484,7 +486,8 @@ def test_basic_sales_questions_run_without_azure_or_a_model(isolated_db, monkeyp
         "conversation_history": [],
         "active_filters": {},
     }
-    monkeypatch.setattr(analysis.session_manager, "get_active_dataset", lambda _: active)
+    monkeypatch.setattr(analysis.session_manager, "get_active_dataset", lambda *_: active)
+    monkeypatch.setattr(analysis, "dataset_snapshot", lambda row: nullcontext(row["parquet_path"]))
 
     ranked = [
         {"product": "Alpha", "total_sales": 140},
@@ -581,7 +584,8 @@ def test_chat_threads_save_full_turns_and_isolate_context(isolated_db, monkeypat
         "profile": build_sanitized_profile(sales, []), "parquet_path": str(parquet),
         "active_filters": {}, "conversation_history": [],
     }
-    monkeypatch.setattr(analysis.session_manager, "get_active_dataset", lambda _: active)
+    monkeypatch.setattr(analysis.session_manager, "get_active_dataset", lambda *_: active)
+    monkeypatch.setattr(analysis, "dataset_snapshot", lambda row: nullcontext(row["parquet_path"]))
     monkeypatch.setattr(observability, "SessionLocal", isolated_db)
     monkeypatch.setattr(observability, "get_langfuse_client", lambda: None)
     user = {"user_id": 81, "session_id": "thread-test"}

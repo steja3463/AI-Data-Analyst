@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 import re
 import uuid
@@ -8,6 +9,7 @@ from typing import Dict, Any, List
 import pandas as pd
 from fastapi import UploadFile, HTTPException
 from backend.app.core.guardrails import sanitize_formula_injection
+from backend.app.services.dataset_dates import normalize_business_dates
 
 STORAGE_DIR = Path(os.getenv("PARQUET_STORAGE_DIR", "./infra/storage/parquet"))
 ALLOWED_EXTENSIONS = {".csv", ".xlsx", ".xls"}
@@ -58,9 +60,9 @@ def build_sanitized_profile(df: pd.DataFrame, pii_cols: List[str]) -> Dict[str, 
             col_meta["note"] = "REDACTED_PII"
         elif pd.api.types.is_numeric_dtype(df[col]):
             col_meta["kind"] = "numeric"
-            col_meta["min"] = float(df[col].min()) if not df[col].dropna().empty else None
-            col_meta["max"] = float(df[col].max()) if not df[col].dropna().empty else None
-            col_meta["mean"] = round(float(df[col].mean()), 2) if not df[col].dropna().empty else None
+            for name, value in (("min", df[col].min()), ("max", df[col].max()), ("mean", df[col].mean())):
+                number = float(value) if pd.notna(value) else math.nan
+                col_meta[name] = (round(number, 2) if name == "mean" else number) if math.isfinite(number) else None
         elif pd.api.types.is_datetime64_any_dtype(df[col]):
             col_meta["kind"] = "datetime"
         else:
@@ -71,6 +73,16 @@ def build_sanitized_profile(df: pd.DataFrame, pii_cols: List[str]) -> Dict[str, 
 
         columns_info.append(col_meta)
 
+    date_coverage = None
+    for column in columns_info:
+        name = column["name"]
+        if column["is_pii"] or not (column.get("kind") == "datetime" or re.search(r"date|timestamp", name, re.I)):
+            continue
+        dates = normalize_business_dates(df[name]).dropna()
+        if not dates.empty:
+            date_coverage = {"column": name, "start": dates.min().date().isoformat(), "end": dates.max().date().isoformat()}
+            break
+
     return {
         "summary": {
             "row_count": int(len(df)),
@@ -78,9 +90,10 @@ def build_sanitized_profile(df: pd.DataFrame, pii_cols: List[str]) -> Dict[str, 
             "duplicate_rows": int(df.duplicated().sum()),
         },
         "columns": columns_info,
+        "date_coverage": date_coverage,
     }
 
-async def ingest_dataset(file: UploadFile, session_id: str) -> Dict[str, Any]:
+async def ingest_dataset(file: UploadFile, directory: Path) -> Dict[str, Any]:
     filename = file.filename or "uploaded_file"
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -107,7 +120,9 @@ async def ingest_dataset(file: UploadFile, session_id: str) -> Dict[str, Any]:
     # Sanitize mixed-type object columns so PyArrow Parquet conversion never fails.
     # Escape spreadsheet formula prefixes before values enter the analytics store.
     formula_cells_sanitized = 0
-    for col in df.select_dtypes(include=["object"]).columns:
+    for col, dtype in df.dtypes.items():
+        if not pd.api.types.is_string_dtype(dtype):
+            continue
         df[col] = df[col].astype("string")
         before = df[col]
         after = before.map(sanitize_formula_injection)
@@ -118,10 +133,8 @@ async def ingest_dataset(file: UploadFile, session_id: str) -> Dict[str, Any]:
     profile = build_sanitized_profile(df, pii_cols)
 
     # Save to isolated tenant/session Parquet file
-    dataset_id = f"ds_{uuid.uuid4().hex[:12]}"
-    session_dir = STORAGE_DIR / session_id
-    session_dir.mkdir(parents=True, exist_ok=True)
-    parquet_path = session_dir / f"{dataset_id}.parquet"
+    dataset_id = f"ds_{uuid.uuid4().hex}"
+    parquet_path = directory / f"{dataset_id}.parquet"
 
     df.to_parquet(parquet_path, engine="pyarrow", index=False)
 

@@ -37,7 +37,9 @@ In **Settings → Configuration → Stack settings**, save this startup command.
 python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-The app keeps active dataset metadata in memory. Keep one worker and one App Service instance. The PostgreSQL database preserves chat history across restarts. Users must upload the active dataset again after a process restart, even if its Parquet file still exists under `/home`. Use sample data for this pilot.
+PostgreSQL stores each account’s dataset versions, active selection, and saved conversations. When Blob Storage is configured, new dataset files are stored in the private container. Otherwise, the app saves them under `PARQUET_STORAGE_DIR` and can recover them after a worker restart when that folder is persistent. Files uploaded before the workspace migration may need to be uploaded again. Keep the configured local storage directory available if it already contains saved versions.
+
+To enable Blob Storage, create a private container and turn on the Web App’s **System assigned** managed identity under **Identity**. Assign **Storage Blob Data Contributor** to that identity at the container scope. Add `DATASET_BLOB_CONTAINER_URL` to the Web App’s app settings, for example `https://ACCOUNT.blob.core.windows.net/analyst-datasets`. New versions use the container, and existing versions continue to use their original storage. [Azure Blob Storage with Python](https://learn.microsoft.com/en-us/azure/storage/blobs/storage-quickstart-blobs-python)
 
 ## 3. Upload and deploy
 
@@ -61,7 +63,7 @@ az webapp deploy --resource-group "$RG" --name "$APP" --src-path "$HOME/ai-data-
 
 1. Open `https://<your-default-domain>/health`. Expect HTTP 200 and `"status":"ok"`. In the Web App's **Health check** settings you can use `/health` for the platform probe.
 2. Open the site's home page, register a test account, complete MFA, and upload a sample sales CSV or XLSX. Ask for the top three products by sales. Ask for a monthly forecast using a sample with enough dated history, and ask one relevant follow-up. Test an irrelevant question and verify it is blocked before model calls.
-3. Open the conversation from history, reload the page, and make sure you can reopen it. Restart the Web App once to confirm accounts and chats survive a restart. Re-upload the sample dataset to continue analysis.
+3. Open the conversation from history and check **View evidence** for the source version and supporting results. Restart the Web App, open the saved chat again, and check that its original dataset version is available for follow-up questions.
 
 | Symptom | Where to check |
 | --- | --- |
