@@ -38,12 +38,12 @@ jobs:
           name="provider-diagnostic-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
           report="/home/LogFiles/$name"
           az webapp exec -g "$GROUP" -n "$APP" --mode execute --target app \
-            --shell-command "printf %s '$payload' | base64 -d | python3 > '$report.tmp' 2>&1; mv '$report.tmp' '$report'" \
+            --shell-command "printf %s '$payload' | base64 -d | python3 > '$report.tmp' 2>/dev/null; mv '$report.tmp' '$report'" \
             --output none
           token=$(az account get-access-token --query accessToken -o tsv)
           echo "::add-mask::$token"
           url="https://$scm/api/vfs/LogFiles/$name"
-          for attempt in {1..12}; do
+          for attempt in {1..20}; do
             if curl -fs --max-time 8 -H "Authorization: Bearer $token" "$url" -o "$RUNNER_TEMP/report.json"; then
               jq -e 'select(type == "object")' "$RUNNER_TEMP/report.json"
               curl -fs --max-time 8 -X DELETE -H 'If-Match: *' -H "Authorization: Bearer $token" "$url" -o /dev/null || true

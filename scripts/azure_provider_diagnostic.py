@@ -4,12 +4,22 @@ import glob
 import json
 import os
 import re
+import socket
 import sys
+from concurrent.futures import ThreadPoolExecutor, wait
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
 def classify(value):
     error = (value or "").lower()
+    for signal in (
+        "api_key_invalid", "api_key_expired", "api_key_service_blocked",
+        "unauthenticated", "certificate_verify_failed", "connection refused",
+        "name or service not known",
+    ):
+        if signal in error:
+            return signal
     codes = re.findall(r"\b(400|401|403|404|408|429|500|502|503|504)\b", error)
     if codes:
         return f"HTTP {codes[0]}"
@@ -75,4 +85,35 @@ try:
             }
 except Exception as exc:
     report["database_probe_error"] = {"type": type(exc).__name__, "category": classify(str(exc))}
+
+try:
+    roots = [os.getenv("APP_PATH", ""), "/home/site/wwwroot", *glob.glob("/tmp/*")]
+    app_root = next(root for root in roots if root and (Path(root) / "backend/app/core/llm_provider.py").is_file())
+    sys.path.insert(0, app_root)
+    from backend.app.core.llm_provider import _build_provider
+
+    def probe_provider(name):
+        try:
+            if name == "ollama":
+                url = urlsplit(os.getenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434"))
+                with socket.create_connection((url.hostname, url.port or 11434), timeout=4):
+                    return "port reachable"
+            provider = _build_provider(name)
+            if provider is None:
+                return "missing or placeholder configuration"
+            provider.invoke("Reply with the single word OK.")
+            return "accepted synthetic prompt"
+        except Exception as exc:
+            return {"type": type(exc).__name__, "category": classify(str(exc))}
+
+    pool = ThreadPoolExecutor(max_workers=3)
+    futures = {name: pool.submit(probe_provider, name) for name in settings}
+    wait(futures.values(), timeout=45)
+    report["live_provider_probes"] = {
+        name: future.result() if future.done() else "timed out waiting for response"
+        for name, future in futures.items()
+    }
+    pool.shutdown(wait=False, cancel_futures=True)
+except Exception as exc:
+    report["provider_probe_error"] = {"type": type(exc).__name__, "category": classify(str(exc))}
 print(json.dumps(report))
