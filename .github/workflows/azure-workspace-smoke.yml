@@ -1,0 +1,60 @@
+name: Verify Azure workspace storage
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        required: true
+        type: string
+        description: Deployed commit to verify
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    env:
+      APP: ${{ vars.AZURE_WEBAPP_NAME || secrets.AZURE_WEBAPP_NAME }}
+      GROUP: rg-ai-data-analyst
+      EXPECTED_REVISION: ${{ inputs.revision }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify a disposable upload through the live app
+        shell: bash
+        run: |
+          [[ "$EXPECTED_REVISION" =~ ^[a-f0-9]{40}$ ]]
+          host=$(az webapp show -g "$GROUP" -n "$APP" --query defaultHostName -o tsv)
+          scm=$(az webapp show -g "$GROUP" -n "$APP" --query "enabledHostNames[?contains(@, '.scm.')]|[0]" -o tsv)
+          [[ "$scm" == *.scm.*.azurewebsites.net || "$scm" == *.scm.azurewebsites.net ]]
+          [[ "$(curl -fsS --max-time 15 "https://$host/deployment.txt")" == "$EXPECTED_REVISION" ]]
+          payload=$(base64 -w 0 scripts/azure_workspace_smoke.py)
+          name="workspace-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          report="/home/LogFiles/$name"
+          az webapp exec -g "$GROUP" -n "$APP" --mode execute --target app \
+            --shell-command "printf %s '$payload' | base64 -d | python3 > '$report.tmp' 2>/dev/null; mv '$report.tmp' '$report'" \
+            --output none
+          token=$(az account get-access-token --query accessToken -o tsv)
+          echo "::add-mask::$token"
+          url="https://$scm/api/vfs/LogFiles/$name"
+          for attempt in {1..24}; do
+            if curl -fs --max-time 8 -H "Authorization: Bearer $token" "$url" -o "$RUNNER_TEMP/report.json"; then
+              curl -fs --max-time 8 -X DELETE -H 'If-Match: *' -H "Authorization: Bearer $token" "$url" -o /dev/null || true
+              jq -e 'select(type == "object")' "$RUNNER_TEMP/report.json"
+              jq -e '.success == true' "$RUNNER_TEMP/report.json" > /dev/null
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The running app did not return a smoke test report."
+          exit 1
