@@ -37,6 +37,7 @@ import ConfirmDialog from './components/ConfirmDialog';
 import LandingPage from './components/LandingPage';
 import ExecutiveSummary from './components/ExecutiveSummary';
 import AnalysisEvidence from './components/AnalysisEvidence';
+import TeamWorkspaces from './components/TeamWorkspaces';
 import ForecastDecisions from './components/ForecastDecisions';
 import Plot from './components/Chart';
 import TrustAssurancePage from './components/TrustAssurancePage';
@@ -323,7 +324,7 @@ export default function App() {
   });
 
   // Landing page vs Login gate when unauthenticated
-  const [showLogin, setShowLogin] = useState(false);
+  const [showLogin, setShowLogin] = useState(() => window.location.hash.startsWith('#entra_code='));
 
   // Collapsible sidebars (left chat/history + right data panel)
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(() => !window.matchMedia('(max-width: 760px)').matches);
@@ -395,6 +396,7 @@ export default function App() {
   // Multi-dataset state
   const [datasets, setDatasets] = useState<any[]>([]);
   const [datasetInfo, setDatasetInfo] = useState<any>(null);
+  const [teamsOpen, setTeamsOpen] = useState(false);
   const datasetRequest = useRef(0);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string>('');
@@ -407,7 +409,7 @@ export default function App() {
 
   // Multi-user auth & account switcher state
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>(() => loadSavedAccounts());
-  const [addingAccount, setAddingAccount] = useState(false);
+  const [addingAccount, setAddingAccount] = useState(() => window.location.hash.startsWith('#entra_code='));
   const [saveHistory, setSaveHistory] = useState(true);
   const [confirmation, setConfirmation] = useState<null | { title: string; description: string; confirmLabel: string; phrase?: string; onConfirm: () => Promise<void> }>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -532,6 +534,7 @@ export default function App() {
 
   // Register logged-in user, load history & session datasets
   useEffect(() => {
+    setTeamsOpen(false);
     setSessionRuns([]);
     setActiveChatId(null);
     setActiveRunId(null);
@@ -1157,7 +1160,7 @@ export default function App() {
   }
 
   const otherAccounts = savedAccounts.filter((a) => a.user.email !== authUser.email);
-  const sharedSidebar = <AppSidebar user={authUser} theme={themeMode} onThemeChange={setThemeMode} collapsed={navCollapsed} onToggleCollapsed={() => window.matchMedia('(max-width: 760px)').matches ? setMobileNavOpen((open) => !open) : setNavCollapsed((collapsed) => !collapsed)} mobileOpen={mobileNavOpen} onCloseMobile={() => setMobileNavOpen(false)} location={profileOpen ? 'profile' : dashboardOpen ? 'dashboard' : trustSection ? 'trust' : 'analyst'} trustSection={trustSection} onHome={() => { navigateHome(); }} onHistory={openTrustHistory} onDashboard={openTrustDashboard} onDatasets={openTrustDatasets} onObservability={openTrustMonitor} onTrust={navigateTrust} onProfile={navigateProfile} onLogout={requestLogout} onLogoutAll={requestLogoutAll} onAddAccount={() => setAddingAccount(true)} saveHistory={saveHistory} onSaveHistoryChange={setSaveHistory} accounts={otherAccounts} onSwitchAccount={handleSwitchAccount} status={loading ? 'Analysis in progress' : analysis ? 'Analysis ready' : 'Active'} />;
+  const sharedSidebar = <AppSidebar onTeams={() => { navigateHome(); setTeamsOpen(true); }} user={authUser} theme={themeMode} onThemeChange={setThemeMode} collapsed={navCollapsed} onToggleCollapsed={() => window.matchMedia('(max-width: 760px)').matches ? setMobileNavOpen((open) => !open) : setNavCollapsed((collapsed) => !collapsed)} mobileOpen={mobileNavOpen} onCloseMobile={() => setMobileNavOpen(false)} location={profileOpen ? 'profile' : dashboardOpen ? 'dashboard' : trustSection ? 'trust' : 'analyst'} trustSection={trustSection} onHome={() => { navigateHome(); }} onHistory={openTrustHistory} onDashboard={openTrustDashboard} onDatasets={openTrustDatasets} onObservability={openTrustMonitor} onTrust={navigateTrust} onProfile={navigateProfile} onLogout={requestLogout} onLogoutAll={requestLogoutAll} onAddAccount={() => setAddingAccount(true)} saveHistory={saveHistory} onSaveHistoryChange={setSaveHistory} accounts={otherAccounts} onSwitchAccount={handleSwitchAccount} status={loading ? 'Analysis in progress' : analysis ? 'Analysis ready' : 'Active'} />;
 
   if (profileOpen) {
     return <div className="h-screen w-screen overflow-hidden flex bg-[#F6F6F4] text-stone-900 font-sans"><div className="flex-1 flex min-h-0 overflow-hidden">{sharedSidebar}<main className="app-profile-main"><ProfileModal key={authUser.id} user={authUser} onOpenNavigation={() => setMobileNavOpen(true)} onClose={navigateHome} onUpdate={updateCurrentProfile} onDeleted={handleAccountDeleted} /></main></div></div>;
@@ -1948,6 +1951,8 @@ export default function App() {
   // ============================================================================
   return (
       <div className="h-screen w-screen overflow-hidden flex bg-[#F6F6F4] text-stone-900 font-sans">
+      {teamsOpen && <TeamWorkspaces key={authUser.id} datasets={datasets} traceId={analysis?.trace_id}
+        onClose={() => setTeamsOpen(false)} onUpdated={() => { void refreshDatasets(); }} />}
       {/* MAIN 3-COLUMN BODY */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {sharedSidebar}
@@ -2653,13 +2658,13 @@ export default function App() {
                                 {ds.version != null && ` · Version ${ds.version}`}
                               </p>
                             </div>
-                            <button
+                            {ds.owned !== false && <button
                               onClick={(e) => handleRemoveDataset(e, ds.dataset_id)}
                               title="Remove dataset"
                               className="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 transition shrink-0 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            </button>}
                           </div>
                           <div className="pt-0.5">
                             <span className="inline-block text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#E6F2F0] text-[#0F766E]">

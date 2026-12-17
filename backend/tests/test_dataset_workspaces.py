@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.api import analysis, conversations, datasets
-from backend.app.core import database, observability, session_store, trust_assurance
+from backend.app.core import database, observability, session_store, trust_assurance, team_access
 from backend.app.core.security import get_current_user
 from backend.app.services import dataset_storage
 
@@ -23,7 +23,7 @@ def workspace_app(tmp_path, monkeypatch):
         for email in ("owner@example.invalid", "other@example.invalid"):
             db.add(database.User(email=email, full_name="Test User", password_hash="unused"))
         db.commit()
-    for module in (conversations, observability, session_store, trust_assurance):
+    for module in (conversations, observability, session_store, trust_assurance, team_access):
         monkeypatch.setattr(module, "SessionLocal", sessions)
     monkeypatch.setattr(observability, "get_langfuse_client", lambda: None)
     monkeypatch.setattr(dataset_storage, "STORAGE_DIR", tmp_path / "objects")

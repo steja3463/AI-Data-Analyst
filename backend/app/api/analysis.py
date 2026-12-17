@@ -17,6 +17,7 @@ from backend.app.core.observability import (
     start_trace_context,
 )
 from backend.app.core.session_store import session_manager
+from backend.app.core.team_access import require_analysis_access
 from backend.app.services.dataset_storage import dataset_snapshot
 from backend.app.services.analysis_evidence import build_analysis_evidence
 from backend.app.core.security import get_current_user
@@ -71,6 +72,8 @@ def ask_analyst(
             raise HTTPException(status_code=404, detail="This dataset version is unavailable in your workspace.")
         raise HTTPException(status_code=400, detail="Please upload a dataset first.")
     trace_id = start_trace_context()
+    if active.get("user_id") is not None:
+        require_analysis_access(current_user["user_id"], active["dataset_id"])
     t_start = time.perf_counter()
     question_redacted = redact_pii(payload.question)[0]
     if is_kill_switch_active():
@@ -266,6 +269,8 @@ def filter_dashboard(
             detail="AI Monitor Kill Switch is currently active. All AI requests are paused by Admin.",
         )
 
+    if active.get("user_id") is not None:
+        require_analysis_access(current_user["user_id"], active["dataset_id"])
     with dataset_snapshot(active) as parquet_path:
         dashboard = build_dynamic_dashboard(
             parquet_path=parquet_path, active_focus=req.active_focus, filters=req.filters,

@@ -66,6 +66,60 @@ class DatasetWorkspace(Base):
     active_dataset_id = Column(String(64), nullable=True)
 
 
+class Organization(Base):
+    __tablename__ = "organizations"
+    id = Column(String(36), primary_key=True)
+    name = Column(String(100), nullable=False)
+
+
+class OrganizationMember(Base):
+    __tablename__ = "organization_members"
+    organization_id = Column(String(36), primary_key=True)
+    user_id = Column(Integer, primary_key=True)
+    role = Column(String(16), nullable=False)
+
+
+class OrganizationInvite(Base):
+    __tablename__ = "organization_invites"
+    digest = Column(String(64), primary_key=True)
+    organization_id = Column(String(36), nullable=False)
+    role = Column(String(16), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class OrganizationShare(Base):
+    __tablename__ = "organization_shares"
+    organization_id = Column(String(36), primary_key=True)
+    kind = Column(String(16), primary_key=True)
+    resource_id = Column(String(64), primary_key=True)
+    shared_by = Column(Integer, nullable=False)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id = Column(String(36), primary_key=True)
+    organization_id = Column(String(36), nullable=True, index=True)
+    actor_id = Column(Integer, nullable=True)
+    action = Column(String(64), nullable=False)
+    resource_id = Column(String(128), nullable=True)
+    details = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class EntraIdentity(Base):
+    __tablename__ = "entra_identities"
+    tenant_id = Column(String(36), primary_key=True)
+    object_id = Column(String(36), primary_key=True)
+    user_id = Column(Integer, nullable=False, unique=True)
+
+
+class SignInFlow(Base):
+    __tablename__ = "sign_in_flows"
+    digest = Column(String(64), primary_key=True)
+    payload = Column(JSON, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
 class DatasetVersionCounter(Base):
     __tablename__ = "dataset_version_counters"
 

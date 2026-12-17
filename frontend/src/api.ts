@@ -6,6 +6,26 @@ const api = axios.create({
   baseURL: API_BASE,
 });
 
+export const microsoftSignInUrl = `${API_BASE}/api/auth/entra/start`;
+export async function microsoftSignInEnabled() {
+  return (await api.get('/api/auth/entra/config')).data.enabled as boolean;
+}
+export async function exchangeMicrosoftSignIn(code: string) {
+  return (await api.post('/api/auth/entra/exchange', { code }, { withCredentials: true })).data;
+}
+export async function teamRequest<T>(path = '', method = 'GET', data?: unknown): Promise<T> {
+  return (await api.request({ url: `/api/teams${path}`, method, data })).data;
+}
+export async function downloadTeamReport(traceId: string) {
+  const response = await api.post('/api/export/json', { trace_id: traceId }, { responseType: 'blob' });
+  const url = URL.createObjectURL(response.data);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'team-analysis.json';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 // Automatically attach JWT token & per-login session_id
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('aba_token');

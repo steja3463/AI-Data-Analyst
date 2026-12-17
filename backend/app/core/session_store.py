@@ -11,6 +11,7 @@ from backend.app.core.database import (
     User, UserSession, WorkspaceDataset,
 )
 from backend.app.services.dataset_storage import configured_container, delete_dataset_file, store_dataset
+from backend.app.core.team_access import audit, dataset_query
 
 
 log = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ class SessionManager:
             if latest and counter and latest.version == counter.last_version and latest.content_hash == metadata["content_hash"]:
                 workspace.active_dataset_id = latest.id
                 result = dataset_payload(latest)
+                audit(db, user_id, "dataset.upload_reused", latest.id, version=latest.version)
                 db.commit()
                 return result
 
@@ -85,6 +87,7 @@ class SessionManager:
             workspace.active_dataset_id = dataset_id
             db.flush()
             result = dataset_payload(row)
+            audit(db, user_id, "dataset.uploaded", dataset_id, version=row.version)
             try:
                 store_dataset(user_id, dataset_id, container, Path(metadata["parquet_path"]))
                 db.commit()
@@ -103,10 +106,10 @@ class SessionManager:
         with SessionLocal() as db:
             workspace = db.get(DatasetWorkspace, user_id)
             active_id = workspace.active_dataset_id if workspace else None
-            rows = self._datasets(db, user_id).order_by(WorkspaceDataset.created_at.desc(), WorkspaceDataset.id.desc()).all()
+            rows = dataset_query(db, user_id).order_by(WorkspaceDataset.created_at.desc(), WorkspaceDataset.id.desc()).all()
             return {
                 "active_dataset_id": active_id if any(row.id == active_id for row in rows) else None,
-                "datasets": [{**dataset_payload(row), "is_active": row.id == active_id} for row in rows],
+                "datasets": [{**dataset_payload(row), "is_active": row.id == active_id, "owned": row.user_id == user_id} for row in rows],
             }
 
     def get_active_dataset(self, user_id: int, dataset_id: str | None = None) -> dict | None:
@@ -114,11 +117,11 @@ class SessionManager:
             if dataset_id is None:
                 workspace = db.get(DatasetWorkspace, user_id)
                 dataset_id = workspace.active_dataset_id if workspace else None
-            row = self._datasets(db, user_id).filter_by(id=dataset_id).first() if dataset_id else None
+            row = dataset_query(db, user_id).filter(WorkspaceDataset.id == dataset_id).first() if dataset_id else None
             if row is None:
                 return None
             return {
-                **dataset_payload(row), "user_id": user_id, "content_hash": row.content_hash,
+                **dataset_payload(row), "user_id": row.user_id, "content_hash": row.content_hash,
                 "container_url": row.container_url, "upload_guardrail_checks": row.upload_guardrail_checks,
                 "formula_cells_sanitized": row.formula_cells_sanitized,
             }
@@ -126,7 +129,7 @@ class SessionManager:
     def select_dataset(self, user_id: int, dataset_id: str) -> dict | None:
         with SessionLocal() as db:
             self.lock_user(db, user_id)
-            row = self._datasets(db, user_id).filter_by(id=dataset_id).first()
+            row = dataset_query(db, user_id).filter(WorkspaceDataset.id == dataset_id).first()
             if row is None:
                 return None
             self._workspace(db, user_id).active_dataset_id = row.id
@@ -148,6 +151,7 @@ class SessionManager:
             else:
                 active = query.filter_by(id=workspace.active_dataset_id).first()
             delete_dataset_file(user_id, dataset_id, row.container_url)
+            audit(db, user_id, "dataset.deleted", dataset_id, version=row.version)
             db.delete(row)
             result = {"removed": True, "removed_dataset_id": dataset_id, "active_dataset": dataset_payload(active) if active else None}
             db.commit()

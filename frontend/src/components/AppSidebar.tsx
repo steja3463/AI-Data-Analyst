@@ -9,7 +9,7 @@ export type AppLocation = 'analyst' | 'dashboard' | 'monitor' | 'trust' | 'profi
 type Props = {
   user: AuthUser; theme: 'light' | 'dark'; onThemeChange: (theme: 'light' | 'dark') => void;
   collapsed: boolean; onToggleCollapsed: () => void; mobileOpen: boolean; onCloseMobile: () => void;
-  location: AppLocation; trustSection?: TrustSection | null; onHome: () => void;
+  location: AppLocation; trustSection?: TrustSection | null; onHome: () => void; onTeams?: () => void;
   onHistory: () => void; onDashboard: () => void; onDatasets: () => void; onObservability: () => void;
   onTrust: (section: TrustSection) => void; onProfile: () => void; onLogout: () => void; onLogoutAll: () => void;
   onAddAccount: () => void; saveHistory: boolean; onSaveHistoryChange: (value: boolean) => void;
@@ -35,6 +35,7 @@ export default function AppSidebar(props: Props) {
         <p className="app-nav-category">DATA MANAGEMENT</p>
         {nav('Datasets', <Database size={18} />, false, props.onDatasets)}
         <p className="app-nav-category">PLATFORM</p>
+        {props.onTeams && nav('Team workspaces', <UserPlus size={18} />, false, props.onTeams)}
         {nav('AI observability', <Activity size={18} />, props.location === 'monitor', props.onObservability)}
         <p className="app-nav-category">TRUST & ASSURANCE</p>
         {trustLinks.map(([section, label]) => nav(label, <ShieldCheck size={17} />, props.location === 'trust' && props.trustSection === section, () => props.onTrust(section)))}

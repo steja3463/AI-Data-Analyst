@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, ShieldCheck, KeyRound, Loader2, ArrowLeft } from 'lucide-react';
 import {
   loginUser,
@@ -6,6 +6,9 @@ import {
   verifyMfaLogin,
   verifyMfaSetup,
   type AuthUser,
+  exchangeMicrosoftSignIn,
+  microsoftSignInEnabled,
+  microsoftSignInUrl,
 } from '../api';
 
 interface LoginPageProps {
@@ -29,6 +32,8 @@ interface AuthResponse {
 }
 
 export default function LoginPage({ onAuthSuccess }: LoginPageProps) {
+  const [microsoftEnabled, setMicrosoftEnabled] = useState(false);
+  const exchanged = useRef(false);
   const [step, setStep] = useState<Step>('login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -63,6 +68,19 @@ export default function LoginPage({ onAuthSuccess }: LoginPageProps) {
     localStorage.setItem('aba_user', JSON.stringify(data.user));
     onAuthSuccess(data.user, data.access_token, data.session_id);
   };
+
+  useEffect(() => {
+    microsoftSignInEnabled().then(setMicrosoftEnabled).catch(() => {});
+    const code = new URLSearchParams(window.location.hash.slice(1)).get('entra_code');
+    if (code && !exchanged.current) {
+      exchanged.current = true;
+      window.history.replaceState({}, '', window.location.pathname);
+      setLoading(true);
+      exchangeMicrosoftSignIn(code).then(finishAuth)
+        .catch(() => setError('Microsoft sign-in could not be completed. Please sign in again.'))
+        .finally(() => setLoading(false));
+    }
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,6 +174,10 @@ export default function LoginPage({ onAuthSuccess }: LoginPageProps) {
         )}
 
         {/* STEP 1: SIGN IN */}
+        {step === 'login' && microsoftEnabled && <a href={microsoftSignInUrl}
+          className="block rounded-xl border border-stone-200 px-4 py-3 text-center text-sm font-semibold">
+          Sign in with Microsoft
+        </a>}
         {step === 'login' && (
           <form onSubmit={handleLogin} className="space-y-4" autoComplete="on">
             <div>

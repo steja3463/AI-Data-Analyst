@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.app.core.database import AgentTrace, Conversation, LLMCallLog, SessionHistory, SessionLocal, User, UserSession
+from backend.app.core.database import AgentTrace, Conversation, EntraIdentity, OrganizationMember, OrganizationShare, LLMCallLog, SessionHistory, SessionLocal, User, UserSession
 from backend.app.core.security import (
     build_qr_data_uri,
     create_access_token,
@@ -75,6 +75,8 @@ def register_user(payload: RegisterRequest):
     db = SessionLocal()
     try:
         email = payload.email.strip().lower()
+        if email.endswith(".entra.invalid"):
+            raise HTTPException(400, detail="Use Microsoft sign-in for Microsoft identities.")
         if db.query(User).filter(User.email == email).first():
             raise HTTPException(status_code=400, detail="An account with this email already exists.")
 
@@ -247,6 +249,13 @@ def delete_account(payload: PasswordConfirmRequest, current_user: dict = Depends
         if not user or not verify_secret(payload.password, user.password_hash):
             raise HTTPException(status_code=400, detail="Password confirmation failed.")
         session_ids = [s.session_id for s in db.query(UserSession).filter(UserSession.user_id == user.id).all()]
+        memberships = db.query(OrganizationMember).filter_by(user_id=user.id).all()
+        from backend.app.api.teams import lock_team
+        for team_id in sorted(entry.organization_id for entry in memberships):
+            lock_team(db, team_id)
+        for entry in memberships:
+            if entry.role == "admin" and db.query(OrganizationMember).filter_by(organization_id=entry.organization_id, role="admin").count() <= 1:
+                raise HTTPException(409, "Transfer organization administration before deleting your account.")
         from backend.app.core.session_store import session_manager
         session_manager.delete_account_workspace(db, user.id, session_ids)
         traces = db.query(AgentTrace).filter(AgentTrace.session_id.in_(session_ids)).all() if session_ids else []
@@ -258,6 +267,9 @@ def delete_account(payload: PasswordConfirmRequest, current_user: dict = Depends
             db.query(SessionHistory).filter(SessionHistory.session_id.in_(session_ids)).delete(synchronize_session=False)
         db.query(UserSession).filter(UserSession.user_id == user.id).delete(synchronize_session=False)
         db.query(Conversation).filter(Conversation.user_id == user.id).delete(synchronize_session=False)
+        db.query(OrganizationMember).filter_by(user_id=user.id).delete()
+        db.query(OrganizationShare).filter_by(shared_by=user.id).delete()
+        db.query(EntraIdentity).filter_by(user_id=user.id).delete()
         db.delete(user)
         db.commit()
         return {"status": "account_deleted"}

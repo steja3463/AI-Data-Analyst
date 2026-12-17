@@ -19,6 +19,8 @@ from backend.app.api.export import router as export_router
 from backend.app.api.monitor import router as monitor_router
 from backend.app.api.conversations import router as conversations_router
 from backend.app.api.trust_assurance import router as trust_assurance_router
+from backend.app.api.teams import router as teams_router
+from backend.app.api.entra import router as entra_router
 
 # 2. Initialize FastAPI app
 app = FastAPI(title="Agentic Business Analyst API", version="1.0.0")
@@ -43,6 +45,8 @@ app.include_router(export_router)
 app.include_router(monitor_router)
 app.include_router(conversations_router)
 app.include_router(trust_assurance_router)
+app.include_router(teams_router)
+app.include_router(entra_router)
 
 
 @app.get("/health")
